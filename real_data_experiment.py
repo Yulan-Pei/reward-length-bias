@@ -252,6 +252,10 @@ def seed_summary(values):
 
 
 def render_report(summary: dict) -> str:
+    test_stats = summary["content_only"]["test"]
+    longer_wins = test_stats["chosen_long_n"]
+    length_ties = test_stats["n"] - longer_wins - test_stats["rejected_long_n"]
+    length_baseline = (longer_wins + 0.5 * length_ties) / test_stats["n"]
     rows = []
     for experiment in summary["fixed_length_sweep"]:
         test = experiment["test"]
@@ -300,6 +304,9 @@ def render_report(summary: dict) -> str:
         f"- 测试偏好对：{summary['data']['test_n']}",
         f"- 训练集中 chosen 更长比例：{summary['data']['train_chosen_long_rate']:.4f}",
         f"- 测试集中 chosen 更长比例：{summary['data']['test_chosen_long_rate']:.4f}",
+        f"- 长度单特征基线的测试准确率为 **{length_baseline:.2%}**。"
+        f"总计 {test_stats['n']:,} 对，选较长可命中 {longer_wins:,} 对，"
+        f"{length_ties} 个等长样本按半分计。作为比较，TF-IDF 内容模型为 {test_stats['accuracy']:.2%}。",
         "",
         "## 固定长度系数消融",
         "",

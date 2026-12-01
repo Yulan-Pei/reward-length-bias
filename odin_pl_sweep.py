@@ -7,7 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from nectar_listwise_experiment import LOSSES, SEEDS, group_metrics, summarize_runs, train_head
+from nectar_listwise_experiment import (
+    LOSSES, SEEDS, group_metrics, hierarchical_paired_bootstrap_comparison, summarize_runs, train_head,
+)
 
 
 CANDIDATES = (0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 1.0)
@@ -28,7 +30,7 @@ def fit_and_score(train_x, train_lengths, eval_x, eval_lengths, kind, seed, stre
         "seed": seed,
         "metrics": metrics,
         "training_total_reward_metrics": group_metrics(total, eval_lengths)[0],
-    }
+    }, quality
 
 
 def render_report(result, baseline):
@@ -66,11 +68,25 @@ def render_report(result, baseline):
                      f"{base['top1_when_best_not_longest']['mean']:.4f} | {base['conditional_top1_gap']['mean']:+.4f} |")
         lines.append(f"| {loss} | tuned ODIN | {tuned['top1_when_best_longest']['mean']:.4f} | "
                      f"{tuned['top1_when_best_not_longest']['mean']:.4f} | {tuned['conditional_top1_gap']['mean']:+.4f} |")
-    lines += ["", "小 λ 的 tuned ODIN 不再像 λ=1 那样完全向下拉平，但主要改善仍来自降低‘最佳即最长’切片的优势；",
-              "‘最佳非最长’切片只小幅改善。它缓和了模型依赖长度顺风局的程度，没有把困难切片变成容易切片。", "",
-              "![NDCG 与长度相关的权衡](tradeoff.svg)", "",
-              "该表应与 `report.md` 中的单头基线以及 λ=1 直接迁移结果一起阅读。",
-              "若 λ 的轻微变化导致指标突然恶化，应解释为当前小模型上的优化敏感性，而不是隐藏它。"]
+    lines += ["", "切片是同一标签体系下的相关性诊断。配对比较和排序质量应一起判断。", ""]
+    paired = [item for item in result["test"] if "paired_vs_single" in item]
+    if paired:
+        lines += [
+            "## 选定强度与同损失单头的配对差值", "",
+            "在同一批测试题上配对重采样训练种子与题目。差值基于跨种子平均奖励分数。",
+            "下表区间覆盖固定划分上的抽样和训练种子变化。", "",
+            "| Loss | 组内长度相关差与 95% CI | NDCG@7 差与 95% CI |",
+            "|---|---:|---:|",
+        ]
+        for item in paired:
+            cells = []
+            for metric in ("reward_length_correlation", "ndcg_at_7"):
+                value = item["paired_vs_single"]["delta"][metric]
+                lo, hi = value["ci_95"]
+                cells.append(f"{value['estimate']:+.4f} [{lo:+.4f}, {hi:+.4f}]")
+            lines.append(f"| {item['loss']} | {' | '.join(cells)} |")
+    lines += ["", "![NDCG 与长度相关的权衡](tradeoff.svg)", "",
+              "主实验的单头基线与强正则结果见 `report.md`。"]
     return "\n".join(lines)
 
 
@@ -86,23 +102,32 @@ def render_tradeoff_svg(result, baseline):
         points.append((item["loss"], "tuned", summary["reward_length_correlation"]["mean"],
                        summary["ndcg_at_7"]["mean"]))
     width, height, left, top, plot_w, plot_h = 760, 480, 80, 45, 620, 350
+    correlations = [point[2] for point in points]
+    ndcgs = [point[3] for point in points]
+    min_x = min(0.0, np.floor(min(correlations) * 10) / 10)
+    max_x = max(0.5, np.ceil(max(correlations) * 10) / 10)
+    min_y = np.floor((min(ndcgs) - 0.01) * 100) / 100
+    max_y = np.ceil((max(ndcgs) + 0.01) * 100) / 100
+
     def xy(correlation, ndcg):
-        return left + correlation / 0.5 * plot_w, top + (0.81 - ndcg) / 0.08 * plot_h
+        return (left + (correlation - min_x) / (max_x - min_x) * plot_w,
+                top + (max_y - ndcg) / (max_y - min_y) * plot_h)
+
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
            '<rect width="100%" height="100%" fill="white"/>',
            '<style>text{font-family:Arial,sans-serif;fill:#172033}.axis{stroke:#64748b;stroke-width:1}.grid{stroke:#e2e8f0;stroke-width:1}</style>',
            f'<text x="{width/2}" y="24" text-anchor="middle" font-size="18" font-weight="bold">Ranking quality vs. length correlation</text>']
-    for value in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5):
-        x, _ = xy(value, 0.73)
+    for value in np.linspace(min_x, max_x, 6):
+        x, _ = xy(value, min_y)
         svg += [f'<line class="grid" x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{top+plot_h}"/>',
                 f'<text x="{x:.1f}" y="{top+plot_h+22}" text-anchor="middle" font-size="12">{value:.1f}</text>']
-    for value in (0.73, 0.75, 0.77, 0.79, 0.81):
-        _, y = xy(0, value)
+    for value in np.linspace(min_y, max_y, 5):
+        _, y = xy(min_x, value)
         svg += [f'<line class="grid" x1="{left}" y1="{y:.1f}" x2="{left+plot_w}" y2="{y:.1f}"/>',
                 f'<text x="{left-10}" y="{y+4:.1f}" text-anchor="end" font-size="12">{value:.2f}</text>']
     svg += [f'<line class="axis" x1="{left}" y1="{top+plot_h}" x2="{left+plot_w}" y2="{top+plot_h}"/>',
             f'<line class="axis" x1="{left}" y1="{top}" x2="{left}" y2="{top+plot_h}"/>',
-            f'<text x="{left+plot_w/2}" y="{height-22}" text-anchor="middle" font-size="14">Within-prompt reward-length correlation (lower is better)</text>',
+            f'<text x="{left+plot_w/2}" y="{height-22}" text-anchor="middle" font-size="14">Within-prompt reward-length correlation</text>',
             f'<text x="18" y="{top+plot_h/2}" text-anchor="middle" font-size="14" transform="rotate(-90 18 {top+plot_h/2})">NDCG@7 (higher is better)</text>']
     for loss, label, correlation, ndcg in points:
         x, y = xy(correlation, ndcg)
@@ -135,7 +160,7 @@ def main():
         items = []
         for strength in CANDIDATES:
             runs = [fit_and_score(train_x, train_lengths, val_x, val_lengths,
-                                  kind, seed, strength) for seed in TUNING_SEEDS]
+                                  kind, seed, strength)[0] for seed in TUNING_SEEDS]
             summary = summarize_runs(runs)
             items.append({"strength": strength, "summary": summary})
             print(kind, strength, summary["ndcg_at_7"]["mean"],
@@ -149,11 +174,21 @@ def main():
     test = []
     for kind in LOSSES:
         strength = selected[kind]
-        runs = [fit_and_score(train_x, train_lengths, test_x, test_lengths,
-                              kind, seed, strength) for seed in SEEDS]
+        runs, tuned_scores, single_scores = [], [], []
+        for seed in SEEDS:
+            run, scores = fit_and_score(train_x, train_lengths, test_x, test_lengths,
+                                        kind, seed, strength)
+            runs.append(run)
+            tuned_scores.append(scores)
+            single = train_head(train_x, train_lengths, kind, seed, False, epochs=35,
+                                learning_rate=0.03, lambda_length=0.0, lambda_orthogonal=0.0,
+                                batch_size=128)
+            single_scores.append(test_x @ single["quality"])
+        paired = hierarchical_paired_bootstrap_comparison(single_scores, tuned_scores, test_lengths)
         test.append({"loss": kind, "strength": strength, "runs": runs,
-                     "summary": summarize_runs(runs)})
+                     "summary": summarize_runs(runs), "paired_vs_single": paired})
     result = {
+        "metric_version": "expected_score_ties_v1",
         "selection": {"metric": "validation NDCG@7", "max_abs_correlation": MAX_ABS_CORRELATION,
                       "candidates": list(CANDIDATES), "tuning_seeds": list(TUNING_SEEDS),
                       "selected": selected},

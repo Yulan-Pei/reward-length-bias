@@ -47,13 +47,10 @@ def render_report(result, baseline):
         "再报告三个划分均值 ± 划分间标准差。", "",
         "| Loss | Head | Top-1 | NDCG@7 | Reward-length r | Conditional gap |",
         "|---|---|---:|---:|---:|---:|", *rows, "",
-        f"原始固定划分的 BT Top-1 {original_mean:.4f} 比三次重新划分均值 {split_mean:.4f} 高 "
-        f"{(original_mean - split_mean) * 100:.1f} 个百分点。跨划分 SD {split_std:.4f} 是原始划分"
-        f"优化 seed SD {original_std:.4f} 的 {split_std / original_std:.1f} 倍，说明数据划分方差是更大的不确定性来源。", "",
-        "tuned ODIN 的 λ 固定为原始验证集选出的 0.001/0.005/0.001，而没有在每个新划分上重新选参。",
-        "因此该实验检验已选超参数跨划分迁移是否稳定，不是三次独立的嵌套超参数搜索。", "",
-        "这里的 ODIN 是 tuned 小 λ：BT/Full PL 为 0.001，Top-1 PL 为 0.005。主报告中 Top-1",
-        "从 0.3890 降至 0.3046 的结果使用 λ=1；两个结果属于不同正则强度，不是复现实验互相矛盾。", "",
+        f"固定划分的 BT Top-1 为 {original_mean:.4f}，三次重划分的均值为 {split_mean:.4f}，"
+        f"差 {(original_mean - split_mean) * 100:+.1f} 个百分点。固定划分的训练种子 SD 为 "
+        f"{original_std:.4f}，跨划分 SD 为 {split_std:.4f}。", "",
+        "tuned ODIN 的 λ 由原始验证集选出后固定，各个重划分共用这些超参数。", "",
         "三个划分仍来自同一个 5,000 组样本池，不能替代新的外部数据集；但它比只改变模型初始化",
         "更直接地覆盖了数据抽样不确定性。",
     ])
@@ -75,6 +72,12 @@ def main():
     cached = np.load(args.cache)
     embeddings = np.concatenate([cached[f"{name}_embeddings"] for name in ("train", "validation", "test")])
     lengths = np.concatenate([cached[f"{name}_lengths"] for name in ("train", "validation", "test")])
+    sweep_path = args.out / "odin_sweep.json"
+    if sweep_path.exists():
+        sweep = json.loads(sweep_path.read_text(encoding="utf-8"))
+        strengths = sweep["selection"]["selected"]
+    else:
+        strengths = TUNED_STRENGTH
     methods = []
     for loss in LOSSES:
         for odin in (False, True):
@@ -85,7 +88,7 @@ def main():
                 test_indices = order[4000:5000]
                 run_metrics = []
                 for training_seed in TRAINING_SEEDS:
-                    strength = TUNED_STRENGTH[loss] if odin else 0.0
+                    strength = strengths[loss] if odin else 0.0
                     trained = train_head(
                         embeddings[train_indices], lengths[train_indices], loss,
                         training_seed, odin, epochs=35, learning_rate=0.03,
@@ -106,9 +109,10 @@ def main():
                 for key in splits[0]["metrics"]
             }
             methods.append({"loss": loss, "odin": odin,
-                            "strength": TUNED_STRENGTH[loss] if odin else 0.0,
+                            "strength": strengths[loss] if odin else 0.0,
                             "splits": splits, "summary": summary})
     result = {
+        "metric_version": "expected_score_ties_v1",
         "split_seeds": list(SPLIT_SEEDS), "training_seeds": list(TRAINING_SEEDS),
         "pool_size": len(embeddings), "train_n": 3000, "validation_n": 1000, "test_n": 1000,
         "methods": methods, "runtime_seconds": time.perf_counter() - start,

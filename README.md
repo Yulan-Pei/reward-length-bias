@@ -1,22 +1,22 @@
 # Reward Length Bias：真实偏好数据上的奖励模型诊断
 
-这个项目研究一个后训练中的实际问题：**奖励模型会不会把“回答更长”误当成“回答更好”？**
+这个项目研究后训练中的一个问题。**奖励模型会不会把“回答更长”误当成“回答更好”？**
 实验覆盖 HH-RLHF 二元偏好和 Nectar 七候选排序，并比较 Bradley–Terry、Top-1
 Plackett–Luce、Full Plackett–Luce，以及推广到 K-wise 排序的 ODIN 双头去偏方法。
 
-我们在 Anthropic HH-RLHF `helpful-base` 上比较 TF-IDF 线性奖励模型与冻结的 MiniLM 编码器，并显式把长度系数设为负、零、正值。主要结论不是“已经解决偏差”，而是：
+我们在 Anthropic HH-RLHF `helpful-base` 上比较 TF-IDF 线性奖励模型与冻结的 MiniLM 编码器，并显式把长度系数设为负、零、正值。主要实验结果如下。
 
 - TF-IDF 内容模型测试准确率为 **60.32%**（bootstrap 95% CI `[58.24%, 62.26%]`）。验证集选择 `alpha=+0.25` 后增加 1.10 个百分点，但配对区间 `[-0.59, 2.68]` 个百分点包含 0，不能宣称收益显著。
 - 冻结 MiniLM + 线性奖励头达到 **62.23%**；相对 TF-IDF 高 1.91 个百分点，但配对区间 `[-0.34, 4.23]` 个百分点、McNemar `p=0.079`，同样没有越过常用 0.05 显著性阈值。
 - 不显式输入长度并不等于没有长度偏差：MiniLM 在 chosen 更长/更短切片上的准确率为 82.52%/31.98%。加入正长度权重会进一步放大差距；负权重会把偏差翻向另一侧，并损害总准确率。
 - 平衡重采样降低了学到的长度系数，但没有消除切片差距。因此本项目的结论是“量化、诊断并比较缓解手段”，不是“解决了长度偏差”。
-- Nectar 七候选上，BT 与 Full PL 的 NDCG@7 分别为 **0.7984/0.7975**，长度相关分别为 **0.4617/0.4439**。Full PL 只带来轻微的长度相关下降，不能据此声称 PL 自动解决长度偏差。
-- ODIN 的 λ=1 直接迁移把质量头长度相关压到约 0.02–0.03，但 NDCG 降到约 0.743；验证集选择较小 λ 后，三种目标的相关下降约 14%–16%，NDCG 只下降 0.001–0.003。去偏存在明确的质量权衡，并对正则强度敏感。
-- 测试标签中，最佳回答为组内最长的比例是 **36.6%**，为随机位置基线 14.3% 的 2.56 倍。BT 在“最佳即最长/最佳非最长”切片的 Top-1 为 **53.6%/30.4%**；λ=1 ODIN 虽将差距压到约 1.8 个百分点，却主要靠把高侧降至 31.6%，没有改善低侧，属于向下拉平。
+- Nectar 冻结 MiniLM 实验比较 BT、Top-1 PL、Full PL 和 ODIN。历史发布的 BT 单头 Top-1 为 **38.90%**，使用缓存嵌入重新训练并采用平局感知计分后为 **27.74%**。BT 的轻量 ODIN 在固定测试切分上把组内长度相关降低 **0.0631**，配对 NDCG 差的 95% CI 为 **[−0.0100, +0.0029]**。强正则降低长度相关，同时也降低排序质量。[MiniLM 测试结果](reports/nectar_listwise/report.md) · [ODIN 消融](reports/nectar_listwise/odin_sweep.md)
+- Qwen2.5-0.5B LoRA 复核定位到 256-token 截断后的全同输入和旧 Top-1 的首位置平局误计。保留回答预算后，全同题由 **132/1,000 降到 0**，三组匹配种子下 BT 的期望 Top-1 从 **35.56% 到 39.84%**。
+- Qwen2.5-1.5B 全参训练在同一验证集上六个种子的排序准确率均提高，平均 pairwise **51.92% → 72.66%**。组内奖励–可见长度相关也上升，**−0.0074 → +0.4485**。训练与验证细节见 [Qwen 实验报告](reports/nectar_gpu/report.md)。
 
-实验使用 8,000/2,000/2,354 个训练、验证、测试偏好对，5 个随机种子，并输出 bootstrap 置信区间、配对检验和可复现报告。
+HH-RLHF 使用 8,000 / 2,000 / 2,354 个训练、验证、测试偏好对。Nectar 使用 3,000 / 1,000 / 1,000 个七候选问题组。Nectar 标签来自 GPT-4，长度关联、排序准确率和对无信息扩写的偏好分别评估。
 
-> 边界：MiniLM 编码器是**冻结的**，只训练 384 个参数的线性奖励头。这是真实 Transformer 表征对照，但不是端到端微调，也不是 LoRA。CPU 预算下这样设计是为了保证可复现；后续可在 GPU 上增加 LoRA 作为下一阶段。
+> MiniLM 实验冻结编码器，仅训练 384 维线性奖励头。Qwen GPU 实验另外提供 0.5B LoRA 和 1.5B 全参训练对照。
 
 ## 一键复现
 
@@ -50,7 +50,7 @@ python run_transformer_pipeline.py
 python compare_models.py
 ```
 
-首次运行会下载 HH-RLHF 和 `sentence-transformers/all-MiniLM-L6-v2`；之后复用 `data/` 中的本地数据与嵌入缓存。`data/` 不提交到 Git。
+首次运行会下载数据和 MiniLM。缓存放在 `data/`。Nectar 嵌入缓存使用数据划分、编码器和 revision 校验，首次升级会重新生成旧格式缓存。
 
 ## 结果与代码入口
 
@@ -62,6 +62,8 @@ python compare_models.py
 | Nectar BT / Top-1 PL / Full PL 主结果 | [`reports/nectar_listwise/report.md`](reports/nectar_listwise/report.md) |
 | ODIN × PL 验证集 λ 消融 | [`reports/nectar_listwise/odin_sweep.md`](reports/nectar_listwise/odin_sweep.md) |
 | 三个数据划分的稳定性复核 | [`reports/nectar_listwise/split_stability.md`](reports/nectar_listwise/split_stability.md) |
+| Qwen 0.5B LoRA 与 1.5B 全参报告 | [`reports/nectar_gpu/report.md`](reports/nectar_gpu/report.md) |
+| Top-1、NDCG 与长度指标 | [`nectar_metrics.py`](nectar_metrics.py) |
 | 基础实验主程序 | [`real_data_experiment.py`](real_data_experiment.py) |
 | Transformer 主程序 | [`transformer_experiment.py`](transformer_experiment.py) |
 | Nectar 数据准备与哈希 | [`prepare_nectar.py`](prepare_nectar.py) |
@@ -101,7 +103,7 @@ python -m pytest
 python -B run.py
 ```
 
-CI 会运行 9 个单元测试和无需网络的合成实验。真实数据与 Transformer 实验由于下载量和 CPU 时间较大，不放入每次 CI，但结果 JSON、报告、依赖版本和运行脚本全部提交。
+CI 运行单元测试和无需网络的合成实验。完整实验所需配置、运行脚本及数值汇总见各实验报告。
 
 ## 仓库结构
 
@@ -125,4 +127,3 @@ run.py                      早期 micrograd 合成机制实验
 ## 代码来源与许可
 
 本项目实验代码使用 MIT License。`micrograd/` 是 Andrej Karpathy 的 micrograd 快照（版本 `7bc720e`），其原始许可单独保存在 [`MICROGRAD-LICENSE.txt`](MICROGRAD-LICENSE.txt)。
-
